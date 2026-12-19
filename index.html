@@ -93,7 +93,7 @@
         </button>
       </div>
       <p class="text-xs text-slate-600 leading-relaxed">
-        GitHub Pages static hosting hai, isliye kisi aur system ke refresh karne par naya Excel data dikhane ke liye data ek shared file (<b>data/live-data.json</b>) mein save hona chahiye. Yahan apni GitHub repo details aur Fine-Grained PAT (Contents: Read &amp; Write) daalein—browser mein save rahega (kisi ko share na karein).
+        GitHub Pages static hosting hai, isliye live data <b>data/live-data.json</b> mein save hota hai. Fine-grained token banate waqt isi repository ko select karein aur <b>Repository permissions → Contents → Read and write</b> set karein. Token sirf is browser mein save rahega—kisi ko share na karein.
       </p>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
         <div>
@@ -327,7 +327,7 @@
       el.className = `pointer-events-auto px-4 py-2.5 rounded-xl text-xs font-semibold shadow-lg ${cls}`;
       el.textContent = msg;
       box.appendChild(el);
-      setTimeout(() => el.remove(), 3200);
+      setTimeout(() => el.remove(), type === 'err' ? 7000 : 3200);
     }
 
     // Filter Options
@@ -1057,36 +1057,58 @@
         agentTargets: state.agentTargets
       };
       const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
-      let sha = undefined;
       try {
         const head = await fetch(`${apiUrl}?ref=${encodeURIComponent(cfg.branch)}`, {
-          headers: { Authorization: `Bearer ${cfg.token}` }
+          headers: {
+            Authorization: `Bearer ${cfg.token}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28"
+          }
         });
+        let sha;
         if (head.ok) {
           const j = await head.json();
           sha = j.sha;
+        } else if (head.status !== 404) {
+          const error = await head.json().catch(() => ({}));
+          throw new Error(githubPublishError(head.status, error.message));
         }
-      } catch (_) {}
 
-      const putRes = await fetch(apiUrl, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${cfg.token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          message: `Update live MIS data (${state.rows.length} rows)`,
-          content: b64,
-          branch: cfg.branch,
-          ...(sha ? { sha } : {})
-        })
-      });
-      if (putRes.ok) {
+        const putRes = await fetch(apiUrl, {
+          method: "PUT",
+          headers: {
+            Authorization: `Bearer ${cfg.token}`,
+            Accept: "application/vnd.github+json",
+            "Content-Type": "application/json",
+            "X-GitHub-Api-Version": "2022-11-28"
+          },
+          body: JSON.stringify({
+            message: `Update live MIS data (${state.rows.length} rows)`,
+            content: b64,
+            branch: cfg.branch,
+            ...(sha ? { sha } : {})
+          })
+        });
+        const result = await putRes.json().catch(() => ({}));
+        if (!putRes.ok) {
+          throw new Error(githubPublishError(putRes.status, result.message));
+        }
         document.getElementById("status-text").textContent = `Live Published: ${state.rows.length.toLocaleString()} Rows`;
         toast("Published! Dusre system me refresh par update dikhega.");
-      } else {
-        toast("Publish failed! Token permissions check karein.", "err");
+      } catch (error) {
+        toast(`Publish failed: ${error.message || "GitHub API/network error."}`, "err");
       }
+    }
+
+    function githubPublishError(status, detail = "") {
+      const guidance = {
+        401: "Token invalid/expired hai; naya fine-grained token dein.",
+        403: "Token ko isi repo par Contents: Read and write permission chahiye.",
+        404: "Owner/repo/branch galat hai ya token ko repository access nahi hai.",
+        409: "File update conflict hua; dobara publish karein.",
+        422: "GitHub ne update reject kiya; file path, branch aur JSON size check karein."
+      }[status] || `GitHub API ne HTTP ${status} return kiya.`;
+      return detail ? `${guidance} (${detail})` : guidance;
     }
 
     function handleRawUpload(e) {
